@@ -1,0 +1,1 @@
+package android.hardware.camera2; public final class CameraManager { public String[] getCameraIdList() throws CameraAccessException {return null;} public CameraCharacteristics getCameraCharacteristics(String s) throws CameraAccessException {return null;} public void openCamera(String s,CameraDevice.StateCallback c,android.os.Handler h) throws CameraAccessException {} }

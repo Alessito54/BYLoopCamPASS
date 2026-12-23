@@ -1,0 +1,1 @@
+package android.view; import android.os.*; public class Surface implements Parcelable { public static final Parcelable.Creator<Surface> CREATOR=null; public int describeContents(){return 0;} public void writeToParcel(Parcel p,int f){} public Surface(android.graphics.SurfaceTexture t){} public void release(){} public boolean isValid(){return false;} }

@@ -1,0 +1,1 @@
+package android.os; public interface IBinder { int FLAG_ONEWAY=1; int INTERFACE_TRANSACTION=1598968902; boolean transact(int c,Parcel d,Parcel r,int f) throws RemoteException; IInterface queryLocalInterface(String s); void linkToDeath(DeathRecipient r,int f) throws RemoteException; interface DeathRecipient { void binderDied(); } }

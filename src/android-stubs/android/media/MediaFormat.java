@@ -1,0 +1,1 @@
+package android.media; public final class MediaFormat { public final String getString(String s){return null;} public final int getInteger(String s){return 0;} public final long getLong(String s){return 0;} public final boolean containsKey(String s){return false;} }

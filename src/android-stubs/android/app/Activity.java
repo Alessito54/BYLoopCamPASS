@@ -1,0 +1,1 @@
+package android.app; public class Activity extends android.content.Context { protected void onCreate(android.os.Bundle b){} protected void onDestroy(){} public void onWindowFocusChanged(boolean f){} public android.content.Intent getIntent(){return null;} public Object getSystemService(String s){return null;} public java.io.File getFilesDir(){return null;} public void finish(){} }
