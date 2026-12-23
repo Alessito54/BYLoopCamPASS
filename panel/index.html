@@ -1,0 +1,219 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<link rel="icon" href="data:,">
+<title>Cámara virtual</title>
+<style>
+:root { color-scheme: light dark; --fog:#e3e9ea; --sheet:#f7f9f9; --ink:#15262b; --soft:#4f646a; --line:#bccacd; --sea:#0b6470; --on-sea:#ffffff; --tally:#cf2a2a; --mark:#a85a00; }
+@media (prefers-color-scheme: dark) { :root { --fog:#142126; --sheet:#1d2d33; --ink:#e6eff0; --soft:#a0b4b9; --line:#3a4f56; --sea:#6cc7d2; --on-sea:#0b2328; --tally:#ff6b62; --mark:#f0a94a; } }
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; background: var(--fog); color: var(--ink); font: 16px/1.45 "Avenir Next", Avenir, "Segoe UI", system-ui, sans-serif; }
+button, select, input { font: inherit; color: inherit; }
+button, select { min-height: 44px; border: 1px solid var(--line); background: var(--sheet); border-radius: 6px; padding: 8px 14px; cursor: pointer; }
+button:hover:not(:disabled) { border-color: var(--sea); }
+:focus-visible { outline: 3px solid var(--sea); outline-offset: 2px; }
+button:disabled, input:disabled, select:disabled { opacity: .45; cursor: default; }
+main { max-width: 1040px; margin: 0 auto; padding: 28px 24px 40px; display: grid; grid-template-columns: minmax(230px, 320px) minmax(0, 1fr); gap: 28px 48px; align-items: start; }
+header { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 8px 24px; align-items: baseline; justify-content: space-between; }
+h1 { font-size: 28px; font-weight: 600; letter-spacing: -.01em; margin: 0; }
+h2 { font-size: 18px; font-weight: 600; margin: 0 0 12px; }
+#state { margin: 0; color: var(--soft); }
+#state.live { color: var(--tally); font-weight: 600; }
+#state.live::before { content: ""; display: inline-block; width: 11px; height: 11px; border-radius: 50%; background: currentColor; margin-right: 8px; }
+#finder { position: relative; aspect-ratio: 9 / 16; background: #000; border-radius: 26px; overflow: hidden; outline: 7px solid var(--ink); }
+#finder.drop { outline-color: var(--sea); }
+#preview { position: absolute; left: 50%; top: 50%; transform-origin: center; object-fit: fill; }
+#empty { position: absolute; inset: 0; display: grid; place-content: center; padding: 28px; text-align: center; color: #e6eff0; }
+.under { margin: 18px 4px 0; color: var(--soft); font-size: 14px; }
+section + section { margin-top: 28px; padding-top: 24px; border-top: 1px solid var(--line); }
+.row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+#name { margin: 0 0 12px; font-size: 20px; font-weight: 500; overflow-wrap: anywhere; }
+.main { background: var(--sea); border-color: var(--sea); color: var(--on-sea); font-weight: 600; min-width: 116px; }
+#track { position: relative; margin: 8px 0 0; padding-top: 22px; }
+#seek { width: 100%; height: 30px; margin: 0; accent-color: var(--sea); display: block; }
+#flag { position: absolute; top: 0; height: 52px; width: 2px; background: var(--mark); pointer-events: none; }
+#flag span { position: absolute; bottom: 34px; color: var(--mark); font-size: 13px; font-weight: 600; white-space: nowrap; padding: 0 6px; }
+#flag.left span { right: 2px; }
+.times { display: flex; justify-content: space-between; font-variant-numeric: tabular-nums; color: var(--soft); font-size: 14px; margin-bottom: 16px; }
+.fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 16px 20px; }
+.fields label:not(.check) { display: grid; gap: 5px; color: var(--soft); font-size: 14px; }
+.fields select { color: var(--ink); font-size: 16px; width: 100%; }
+.check { display: inline-flex; gap: 9px; align-items: center; min-height: 44px; cursor: pointer; }
+.check input { width: 20px; height: 20px; accent-color: var(--sea); margin: 0; }
+#notice { grid-column: 1 / -1; background: var(--sheet); border-left: 5px solid var(--sea); padding: 14px 18px; display: flex; flex-wrap: wrap; gap: 10px 20px; align-items: center; justify-content: space-between; }
+#notice.bad { border-color: var(--tally); }
+#notice p { margin: 0; max-width: 65ch; overflow-wrap: anywhere; }
+@media (max-width: 700px) { main { grid-template-columns: 1fr; padding: 20px 18px 32px; } #finder { width: min(250px, 70vw); margin: 7px auto 0; } .under { text-align: center; } }
+</style>
+</head>
+<body>
+<main>
+  <header><h1>Cámara virtual</h1><p id="state" role="status">Conectando con el panel</p></header>
+  <div id="notice" role="alert" hidden><p></p><button id="retry" hidden>Reintentar</button></div>
+  <div>
+    <div id="finder"><video id="preview" muted playsinline preload="auto" hidden></video><div id="empty">Elige un video o suéltalo aquí</div></div>
+    <p class="under" id="hint">Así se verá con el teléfono en vertical.</p>
+  </div>
+  <div>
+    <section aria-label="Video">
+      <p id="name">Ningún video</p>
+      <div class="row">
+        <button id="pick">Elegir video de la Mac</button>
+        <select id="recent" aria-label="Videos anteriores"></select>
+        <input type="file" id="file" accept="video/*,.mkv" hidden>
+      </div>
+    </section>
+    <section aria-label="Reproducción">
+      <div class="row">
+        <button class="main" id="toggle">Pausar</button>
+        <button id="stop">Detener</button>
+        <label class="check"><input type="checkbox" id="loop">Repetir</label>
+      </div>
+      <div id="track"><div id="flag" hidden><span>Inicio</span></div><input type="range" id="seek" min="0" max="1000" step="100" value="0" aria-label="Posición del video"></div>
+      <div class="times"><span id="now">0:00</span><span id="total">0:00</span></div>
+      <div class="row"><button id="mark">Empezar desde aquí</button><button id="unmark">Empezar desde el principio</button></div>
+    </section>
+    <section><h2>Imagen</h2>
+      <div class="fields">
+        <label>Ajuste<select id="fit"><option value="fill">Llenar la pantalla</option><option value="fit">Video completo</option><option value="stretch">Estirar</option></select></label>
+        <label>Giro<select id="rotation"><option value="0">Sin girar</option><option value="90">90° a la derecha</option><option value="180">180°</option><option value="270">90° a la izquierda</option></select></label>
+        <label>Cámara<select id="facing"><option value="back">Trasera</option><option value="front">Frontal</option></select></label>
+        <label class="check"><input type="checkbox" id="mirror">Reflejar como espejo</label>
+      </div>
+    </section>
+    <section><h2>Teléfono</h2>
+      <div class="row"><button id="app">Abrir la app Cámara</button><button id="phone">Mostrar el teléfono</button><button id="reconnect">Reconectar</button><button id="off">Apagar todo</button></div>
+    </section>
+  </div>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const token = location.hash.slice(1), video = $('preview');
+let data = null, busy = '', dragging = false, failure = '', shown = '', lost = 0;
+
+const clock = ms => { const s = Math.floor(ms / 1000), m = Math.floor(s / 60); return m + ':' + String(s % 60).padStart(2, '0'); };
+
+async function call(path, options = {}) {
+  const r = await fetch(path, { ...options, headers: { 'X-Token': token, ...options.headers } });
+  const body = await r.json();
+  if (!r.ok) throw new Error(body.error || 'El panel no respondió bien');
+  return body;
+}
+async function act(action, value, label = '') {
+  failure = ''; busy = label; paint();
+  try { data = await call('/api/action', { method: 'POST', body: JSON.stringify({ action, value }) }); }
+  catch (e) { failure = e.message; }
+  busy = ''; paint();
+}
+function upload(file) {
+  failure = ''; busy = 'Copiando el video'; paint();
+  const x = new XMLHttpRequest();
+  x.open('POST', '/api/upload');
+  x.setRequestHeader('X-Token', token);
+  x.setRequestHeader('X-Name', encodeURIComponent(file.name));
+  x.upload.onprogress = e => { if (e.lengthComputable) { busy = 'Copiando el video, ' + Math.round(100 * e.loaded / e.total) + ' %'; paint(); } };
+  x.onerror = () => { busy = ''; failure = 'No se pudo copiar el video.'; paint(); };
+  x.onload = () => {
+    let body = {}; try { body = JSON.parse(x.responseText); } catch (e) {}
+    if (x.status === 200) { shown = ''; act('load', body.name, 'Pasando el video al teléfono'); }
+    else { busy = ''; failure = body.error || 'No se pudo copiar el video.'; paint(); }
+  };
+  x.send(file);
+}
+
+// Reproduce en CSS la misma composición que hace FrameRenderer en el teléfono.
+function compose(p, s) {
+  const W = $('finder').clientWidth, H = $('finder').clientHeight, turned = s.rotation % 180 !== 0;
+  let w = turned ? p.height : p.width, h = turned ? p.width : p.height;
+  if (s.fit === 'stretch') { w = W; h = H; }
+  else { const k = s.fit === 'fill' ? Math.max(W / w, H / h) : Math.min(W / w, H / h); w *= k; h *= k; }
+  video.style.width = (turned ? h : w) + 'px'; video.style.height = (turned ? w : h) + 'px';
+  video.style.transform = `translate(-50%, -50%) scaleX(${s.mirror ? -1 : 1}) rotate(${s.rotation}deg)`;
+}
+function sync(p) {
+  const target = p.position / 1000;
+  if (video.readyState && !dragging) {
+    const moving = p.playing && p.open;
+    if (Math.abs(video.currentTime - target) > (moving ? 0.5 : 0.05)) video.currentTime = target;
+    if (moving && video.paused) video.play().catch(() => {});
+    if (!moving && !video.paused) video.pause();
+  }
+}
+function paint() {
+  const phase = data ? data.phase : 'starting', p = (data && data.player) || {}, s = data ? data.settings : null;
+  const ready = phase === 'ready' && !busy, has = ready && p.video;
+  const live = phase === 'ready' && p.open;
+  $('state').textContent = busy || (lost > 2 ? 'Sin conexión con el panel' : phase === 'starting' ? (data ? data.step : 'Conectando con el panel')
+    : phase === 'error' ? 'No se pudo iniciar' : phase === 'off' ? 'Apagado' : live ? (p.playing ? 'Una app está usando la cámara' : 'En uso, video en pausa') : 'Lista. Abre una app de cámara para que empiece');
+  $('state').className = live && !busy ? 'live' : '';
+  const message = failure || (lost > 2 ? 'El panel se cerró. Vuelve a abrir Camara Virtual desde el Escritorio.' : data && data.error) || p.error || (phase === 'off' ? 'El teléfono está apagado. Ya puedes cerrar esta pestaña.' : '');
+  $('notice').hidden = !message; $('notice').className = phase === 'off' ? '' : 'bad';
+  $('notice').firstElementChild.textContent = message; $('retry').hidden = phase !== 'error';
+  for (const id of ['pick', 'recent', 'facing', 'app', 'phone', 'reconnect', 'off', 'loop', 'fit', 'rotation', 'mirror']) $(id).disabled = !ready;
+  for (const id of ['toggle', 'stop', 'seek', 'mark', 'unmark']) $(id).disabled = !has;
+  if (!data) return;
+  const name = s.video && data.videos.includes(s.video) ? s.video : '';
+  $('name').textContent = name || 'Ningún video';
+  const list = ['', ...data.videos].join('\n');
+  if ($('recent').dataset.list !== list) {
+    $('recent').dataset.list = list;
+    $('recent').replaceChildren(new Option('Videos anteriores', ''), ...data.videos.map(v => new Option(v, v)));
+  }
+  $('recent').hidden = data.videos.length < 1; $('recent').value = '';
+  if (name !== shown) {
+    shown = name; video.hidden = !name; $('empty').hidden = !!name;
+    if (name) video.src = '/video/' + encodeURIComponent(name) + '?t=' + encodeURIComponent(token); else video.removeAttribute('src');
+  }
+  $('loop').checked = s.loop; $('mirror').checked = s.mirror;
+  for (const id of ['fit', 'rotation', 'facing']) if (document.activeElement !== $(id)) $(id).value = s[id];
+  if (!p.video) return;
+  $('toggle').textContent = p.playing ? 'Pausar' : 'Reproducir';
+  $('seek').max = Math.max(p.duration, 1);
+  if (!dragging) $('seek').value = p.position;
+  $('now').textContent = clock(+$('seek').value); $('total').textContent = clock(p.duration);
+  const at = p.start / Math.max(p.duration, 1);
+  $('flag').hidden = !p.start; $('flag').className = at > .5 ? 'left' : '';
+  $('flag').style.left = `calc(8px + (100% - 16px) * ${at})`;
+  $('unmark').hidden = !p.start;
+  compose(p, s); sync(p);
+}
+async function poll() {
+  if (!busy && !dragging) {
+    try { const fresh = await call('/api/status'); if (!busy && !dragging) data = fresh; lost = 0; }
+    catch (e) { if (data && data.phase === 'off') lost = 0; else lost++; }
+    paint();
+  }
+  if (!(data && data.phase === 'off')) setTimeout(poll, 500);
+}
+
+$('pick').onclick = () => $('file').click();
+$('file').onchange = e => { if (e.target.files[0]) upload(e.target.files[0]); e.target.value = ''; };
+$('recent').onchange = e => { if (e.target.value) act('load', e.target.value, 'Pasando el video al teléfono'); };
+$('toggle').onclick = () => act(data.player.playing ? 'pause' : 'play');
+$('stop').onclick = () => act('stop');
+$('seek').oninput = e => { dragging = true; $('now').textContent = clock(+e.target.value); if (video.readyState) { video.pause(); video.currentTime = e.target.value / 1000; } };
+$('seek').onchange = async e => { await act('seek', +e.target.value); dragging = false; };
+$('mark').onclick = () => act('start', +$('seek').value);
+$('unmark').onclick = () => act('start', 0);
+$('loop').onchange = e => act('loop', e.target.checked);
+$('mirror').onchange = e => act('mirror', e.target.checked);
+$('fit').onchange = e => act('fit', e.target.value);
+$('rotation').onchange = e => act('rotation', +e.target.value);
+$('facing').onchange = e => act('facing', e.target.value, 'Cambiando de cámara');
+$('app').onclick = () => act('app', null, 'Abriendo la app Cámara');
+$('phone').onclick = () => act('phone', null, 'Abriendo la ventana del teléfono');
+$('retry').onclick = $('reconnect').onclick = () => act('retry');
+$('off').onclick = () => { if ($('off').dataset.sure) act('off', null, 'Apagando el teléfono'); else { $('off').dataset.sure = 1; $('off').textContent = 'Confirmar apagado'; setTimeout(() => { delete $('off').dataset.sure; $('off').textContent = 'Apagar todo'; }, 4000); } };
+for (const type of ['dragover', 'dragleave', 'drop']) addEventListener(type, e => {
+  e.preventDefault(); $('finder').classList.toggle('drop', type === 'dragover');
+  if (type === 'drop' && e.dataTransfer.files[0] && !$('pick').disabled) upload(e.dataTransfer.files[0]);
+});
+addEventListener('resize', paint);
+poll();
+</script>
+</body>
+</html>
