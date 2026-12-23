@@ -1,0 +1,6 @@
+.DS_Store
+__pycache__/
+foto.jpg
+camara-datos/
+src/build/*
+!src/build/.gitkeep

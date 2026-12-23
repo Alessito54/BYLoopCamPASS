@@ -1,0 +1,3 @@
+files/virtual_camera procede de Android Open Source Project (imagen de CI 14781626)
+y se distribuye bajo Apache License 2.0; ver licenses/Apache-2.0.
+Modificación: se añadió libvcamyuv.so a su lista de bibliotecas (DT_NEEDED) con patchelf.
