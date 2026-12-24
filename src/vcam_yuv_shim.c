@@ -18,6 +18,7 @@
 #include <android/log.h>
 #include <dlfcn.h>
 #include <pthread.h>
+#include <stdbool.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -152,6 +153,137 @@ EXPORT int32_t AParcel_writeInt64(void* parcel, int64_t value) {
   if ((value >> 32) == 0 && (value & USAGE_HAL_OUTPUT) == USAGE_HAL_OUTPUT && FROM_SERVICE())
     value &= ~USAGE_GPU_RENDER_TARGET;
   return real(parcel, value);
+}
+
+/* ---- Camera names ------------------------------------------------------- */
+
+/*
+ * The service names its cameras v<device>_<n>, n counting from 1000. Many apps expect the plain
+ * numbers used by built-in cameras, so v0_1000 is published as 0, v0_1001 as 1 and so on. The
+ * built-in provider must be stopped meanwhile, because it uses the same names.
+ */
+#define FIRST_ID 1000
+#define SERVICE_PREFIX "v0_"
+#define PATH_PREFIX "device@1.1/virtual/"
+
+/* Offset of the camera id in a camera name (with or without path), or -1 if it is not one. */
+static int id_offset(const char* s, int32_t length) {
+  const int path = sizeof(PATH_PREFIX) - 1;
+  if (length > path && memcmp(s, PATH_PREFIX, path) == 0) return path;
+  return -1;
+}
+
+static int parse_number(const char* s, int32_t length) {
+  int value = 0;
+  if (length < 1 || length > 6) return -1;
+  for (int32_t i = 0; i < length; i++) {
+    if (s[i] < '0' || s[i] > '9') return -1;
+    value = value * 10 + (s[i] - '0');
+  }
+  return value;
+}
+
+static int32_t append_number(char* out, int value) {
+  char digits[12];
+  int32_t n = 0, length = 0;
+  do digits[n++] = (char)('0' + value % 10);
+  while ((value /= 10) > 0);
+  while (n > 0) out[length++] = digits[--n];
+  return length;
+}
+
+/* Returns the length of the public name written to out, or -1 to leave the string alone. */
+static int32_t to_public(const char* s, int32_t length, char* out) {
+  const int prefix = sizeof(SERVICE_PREFIX) - 1;
+  int offset = id_offset(s, length);
+  if (offset < 0) offset = 0; /* getCameraId() returns the id without a path. */
+  if (length - offset <= prefix || memcmp(s + offset, SERVICE_PREFIX, prefix) != 0) return -1;
+  const int n = parse_number(s + offset + prefix, length - offset - prefix);
+  if (n < FIRST_ID) return -1;
+  memcpy(out, s, offset);
+  return offset + append_number(out + offset, n - FIRST_ID);
+}
+
+static int32_t to_service(const char* s, int32_t length, char* out) {
+  const int prefix = sizeof(SERVICE_PREFIX) - 1;
+  const int offset = id_offset(s, length);
+  if (offset < 0) return -1;
+  const int n = parse_number(s + offset, length - offset);
+  if (n < 0 || n >= FIRST_ID) return -1;
+  memcpy(out, s, offset);
+  memcpy(out + offset, SERVICE_PREFIX, prefix);
+  return offset + prefix + append_number(out + offset + prefix, n + FIRST_ID);
+}
+
+EXPORT int32_t AParcel_writeString(void* parcel, const char* string, int32_t length) {
+  REAL(int32_t, AParcel_writeString, (void*, const char*, int32_t));
+  char name[64];
+  if (string && length > 0 && length < 40) {
+    const int32_t n = to_public(string, length, name);
+    if (n > 0) return real(parcel, name, n);
+  }
+  return real(parcel, string, length);
+}
+
+typedef const char* (*ElementGetter)(const void* data, size_t index, int32_t* length);
+typedef struct { const void* data; ElementGetter getter; char name[64]; } NameArray;
+
+static const char* public_element(const void* data, size_t index, int32_t* length) {
+  NameArray* array = (NameArray*)data;
+  const char* s = array->getter(array->data, index, length);
+  if (!s || *length <= 0 || *length >= 40) return s;
+  const int32_t n = to_public(s, *length, array->name);
+  if (n <= 0) return s;
+  *length = n;
+  return array->name;
+}
+
+EXPORT int32_t AParcel_writeStringArray(void* parcel, const void* data, int32_t length,
+                                        ElementGetter getter) {
+  REAL(int32_t, AParcel_writeStringArray, (void*, const void*, int32_t, ElementGetter));
+  if (!data || !getter) return real(parcel, data, length, getter);
+  NameArray array = {.data = data, .getter = getter};
+  return real(parcel, &array, length, public_element);
+}
+
+typedef bool (*StringAllocator)(void* data, int32_t length, char** buffer);
+typedef struct { char* text; int32_t length; } Text;
+
+/* length counts the final NUL; -1 means a null string. */
+static bool allocate_text(void* data, int32_t length, char** buffer) {
+  Text* text = data;
+  text->length = length;
+  if (length < 0) return true;
+  text->text = malloc(length > 0 ? length : 1);
+  if (!text->text) return false;
+  *buffer = text->text;
+  return true;
+}
+
+EXPORT int32_t AParcel_readString(const void* parcel, void* data, StringAllocator allocator) {
+  REAL(int32_t, AParcel_readString, (const void*, void*, StringAllocator));
+  Text text = {NULL, -1};
+  const int32_t status = real(parcel, &text, allocate_text);
+  if (status != 0) {
+    free(text.text);
+    return status;
+  }
+  char name[64];
+  const char* result = text.text;
+  int32_t length = text.length;
+  if (result && length > 1 && length < 40) {
+    const int32_t n = to_service(result, length - 1, name);
+    if (n > 0) {
+      name[n] = 0;
+      result = name;
+      length = n + 1;
+    }
+  }
+  char* out = NULL;
+  const bool ok = allocator(data, length, &out);
+  if (ok && length > 0 && out) memcpy(out, result, length);
+  free(text.text);
+  return ok ? 0 : -12; /* STATUS_NO_MEMORY */
 }
 
 /* ---- Shaders ------------------------------------------------------------ */
