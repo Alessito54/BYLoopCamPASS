@@ -1,5 +1,6 @@
 package com.virtualcamera.broker;
 
+import android.graphics.SurfaceTexture;
 import android.util.Log;
 import android.view.Surface;
 import java.util.ArrayDeque;
@@ -51,6 +52,8 @@ final class Player extends Thread {
                 surface = target;
                 try {
                     renderer = new FrameRenderer(target, width, height);
+                    // The service gives up on the camera if the first frame is late.
+                    renderer.draw(null, fit, rotation, mirror);
                     openVideo();
                 } catch (Exception e) {
                     fail(e);
@@ -215,7 +218,25 @@ final class Player extends Thread {
         return System.nanoTime() / 1000;
     }
 
+    /** Loads the drawing code and shaders before any app is waiting for a frame. */
+    private static void warmUp() {
+        SurfaceTexture unused = new SurfaceTexture(false);
+        unused.setDefaultBufferSize(64, 64);
+        Surface target = new Surface(unused);
+        try {
+            FrameRenderer first = new FrameRenderer(target, 64, 64);
+            first.draw(null, "fill", 0, false);
+            first.close();
+        } catch (RuntimeException e) {
+            Log.e(Broker.TAG, "Warm-up failed", e);
+        } finally {
+            target.release();
+            unused.release();
+        }
+    }
+
     @Override public void run() {
+        warmUp();
         long tick = System.nanoTime();
         while (true) {
             try {

@@ -17,10 +17,10 @@ import java.io.InputStreamReader;
 import java.io.OutputStream;
 
 /**
- * Runs as the shell user through app_process. Registers one 1280x720 camera on the default device
- * with AOSP's virtual_camera service, feeds it from {@link Player} and takes orders, one per line,
- * on the abstract socket "vcam_broker". Every order is answered with a JSON status line.
- * Usage: Broker [front|back]
+ * Runs as the shell user through app_process. Registers a back and a front 1280x720 camera on the default
+ * device with AOSP's virtual_camera service, like a real phone: many apps ask for camera 1 and
+ * fail if it is missing. Both show {@link Player}'s video. Takes orders, one per line, on the
+ * abstract socket "vcam_broker". Every order is answered with a JSON status line.
  */
 public final class Broker {
     static final String TAG = "VcamBroker";
@@ -35,7 +35,6 @@ public final class Broker {
     private static final int FORMAT_RGBA_8888 = 1;
 
     public static void main(String[] args) throws Exception {
-        boolean front = args.length > 0 && args[0].equals("front");
         Looper.prepareMainLooper();
         final Player player = new Player();
         player.start();
@@ -48,17 +47,21 @@ public final class Broker {
                 System.exit(2);
             }
         }, 0);
-        Callback callback = new Callback(player);
-        if (!register(service, callback, front ? 0 : 1)) {
-            System.out.println("ERROR registerCamera returned false");
-            System.exit(1);
+        StringBuilder ids = new StringBuilder();
+        for (int facing = 1; facing >= 0; facing--) { // LENS_FACING_BACK first: it becomes camera 0.
+            Callback callback = new Callback(player, facing);
+            if (!register(service, callback, facing)) {
+                System.out.println("ERROR registerCamera returned false");
+                System.exit(1);
+            }
+            ids.append(' ').append(cameraId(service, callback));
         }
         new Thread("vcam-control") {
             @Override public void run() {
                 serve(server, player);
             }
         }.start();
-        System.out.println("REGISTERED " + cameraId(service, callback) + " " + WIDTH + " " + HEIGHT);
+        System.out.println("REGISTERED" + ids + " " + WIDTH + " " + HEIGHT);
         Looper.loop();
     }
 
@@ -149,10 +152,17 @@ public final class Broker {
     /** Stream events from the service. */
     private static final class Callback extends Binder implements IInterface {
         private final Player player;
+        private final int facing;
 
-        Callback(Player player) {
+        Callback(Player player, int facing) {
             this.player = player;
+            this.facing = facing;
             attachInterface(this, CALLBACK);
+        }
+
+        /** Stream ids restart at 0 in every session of each camera. */
+        private int key(int streamId) {
+            return streamId * 2 + facing;
         }
 
         @Override public IBinder asBinder() {
@@ -169,11 +179,11 @@ public final class Broker {
                 int width = data.readInt();
                 int height = data.readInt();
                 Log.i(TAG, "Stream " + id + " " + width + "x" + height);
-                player.openStream(id, surface, width, height);
+                player.openStream(key(id), surface, width, height);
             } else if (code == 5) { // onStreamClosed
                 int id = data.readInt();
                 Log.i(TAG, "Stream closed " + id);
-                player.closeStream(id);
+                player.closeStream(key(id));
             }
             return true;
         }
