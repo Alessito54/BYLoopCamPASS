@@ -1,6 +1,6 @@
 # BYLoopCamPASS
 
-Convierte un MP4 en una cámara de Android. Funciona en un teléfono virtual Cuttlefish sobre Mac con Apple Silicon, y las apps lo ven como una cámara del sistema a través de Camera2, sin modificar sus APK.
+Convierte un MP4 en una cámara de Android. Funciona en un teléfono virtual Cuttlefish sobre Mac con Apple Silicon, y las apps lo ven como una cámara del sistema a través de Camera2 y Camera1, sin modificar sus APK.
 
 Pensado para desarrollar y probar apps de cámara con una entrada de vídeo repetible.
 
@@ -8,7 +8,8 @@ Pensado para desarrollar y probar apps de cámara con una entrada de vídeo repe
 
 - Reproduce el vídeo a 1280×720, con pausa, bucle y punto de inicio configurable.
 - Ajusta la imagen: llenar, vídeo completo, girar y espejo.
-- Se presenta como cámara trasera o frontal.
+- Se presenta como cámara trasera (`0`) y frontal (`1`), las dos con el mismo vídeo.
+- Da al teléfono el internet de la Mac e instala APK desde el panel, incluida Aurora Store.
 - Se controla desde un panel local en el navegador.
 - Enciende el teléfono, conecta la cámara y abre el panel con un doble clic.
 
@@ -40,18 +41,19 @@ El segundo dispositivo de cuttlefish-mac usa el puerto ADB 16523, el valor por d
 
 ```text
 MP4 -> MediaExtractor -> MediaCodec -> FrameRenderer (GLES)
-    -> servicio virtual_camera de Android -> cameraserver -> Camera2 -> apps
+    -> servicio virtual_camera de Android -> cameraserver -> Camera2 / Camera1 -> apps
 
 Panel (navegador) -> panel.py (127.0.0.1) -> ADB -> Broker (UID shell)
 ```
 
-Android 16 ya incluye el servicio `virtual_camera`, pero en esta imagen fallaba por tres motivos:
+Android 16 ya incluye el servicio `virtual_camera`, pero en esta imagen fallaba por los tres primeros motivos. El cuarto afecta a algunas apps:
 
 | Bloqueo | Solución |
 |---|---|
 | Exige `GL_EXT_YUV_target`, que SwiftShader no ofrece | `libvcamyuv.so` dibuja en RGBA y convierte a YUV por CPU |
 | Pide búferes YUV renderizables por GPU | La misma biblioteca retira ese bit de la petición |
 | SELinux impide a SwiftShader generar código | Una regla `execmem` solo para `virtual_camera` |
+| Llama a sus cámaras `v0_1000`, y algunas apps esperan números | La biblioteca publica `0` y `1`; el HAL emulado, que usa esos nombres, se detiene mientras tanto |
 
 SELinux sigue en modo Enforcing y no hace falta compilar AOSP.
 
@@ -83,7 +85,9 @@ bash vcam.sh uninstall    # restaura los archivos originales
 
 - Solo funciona con el build `14781626`; el instalador lo comprueba.
 - Todo se dibuja por CPU. La versión inicial midió 29,4 FPS a 720p; el panel actual añade un paso de dibujo que aún no se ha medido.
-- CameraX y la captura desde Camera1 están sin probar.
+- CameraX está sin probar.
+- Solo ofrece tamaños 16:9 (640×360, 1024×576 y 1280×720), y todas las salidas de una sesión deben tener la misma proporción.
+- No tiene flash ni enfoque, aunque la imagen de Android los anuncia.
 - La imagen no incluye Google Play.
 
 ## Licencias

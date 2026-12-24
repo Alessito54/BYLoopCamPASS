@@ -30,7 +30,15 @@ Las secciones 1 a 9 son la auditoría inicial, anterior a esta solución. Las pr
 | Reinicio de Android | La corrección permanece, SELinux en Enforcing |
 | Desinstalación | Archivos originales restaurados |
 | Velocidad en MacBook Air M5, 1280x720 | 29,4 FPS en 600 fotogramas (versión sin panel) |
-| CameraX, captura desde Camera1 | Pendiente |
+| Camera1, cámaras 0 y 1 | Vista previa y JPEG correctos |
+| Camera2, cámaras 0 y 1 | Vista previa y JPEG correctos |
+| Facebook en la Mac, cámara trasera | Abre la cámara y recibe 1280x720 |
+| Facebook con la frontal, WhatsApp | Pendiente |
+| CameraX | Pendiente |
+
+### Identificadores de cámara
+
+Con los nombres del servicio (`v0_1000`, `v0_1001`), Facebook abría la cámara y no llegaba a configurar ningún stream; mostraba «Unable to open the camera». Desde que `libvcamyuv.so` los publica como `0` y `1`, recibe imagen. La traducción se hace en las cadenas que el servicio lee y escribe por Binder.
 
 Diferencias con el plan que sigue: no hizo falta compilar AOSP, el cambio se instala con `adb remount` y persiste, y sí hay una regla SELinux nueva.
 
