@@ -4,12 +4,15 @@
 Solo escucha en 127.0.0.1 y exige una clave que se genera en cada arranque.
 """
 import hmac
+import http.client
+import hashlib
 import json
 import mimetypes
 import os
 import re
 import secrets
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -24,6 +27,7 @@ HERE = Path(__file__).resolve().parent
 KIT = HERE.parent
 DATA = Path(os.environ.get("VCAM_DATA", KIT.parent / "camara-datos"))
 VIDEOS = DATA / "videos"
+APPS = DATA / "apps"
 STATE_FILE = DATA / "estado.json"
 RUN_FILE = DATA / "panel.json"
 LOG_FILE = DATA / "panel.log"
@@ -31,12 +35,22 @@ CF_DIR = Path(os.environ.get("CF_DIR", KIT.parent / "emulator" / "cuttlefish-mac
 NAME = os.environ.get("CF_NAME", "my-phone")
 SERIAL = os.environ.get("CF_SERIAL", "127.0.0.1:16523")
 PORT = int(os.environ.get("VCAM_PORT", "47815"))
+WINDOW = "Teléfono Android"
 TMP = "/data/local/tmp"
 CAMERA_HAL = "vendor.camera-provider-2-7-google"
 ADB = ["adb", "-H", "127.0.0.1", "-P", "5037"]
+VERSION = 7  # Al cambiar, el lanzador sustituye al panel anterior que siga abierto.
+# Solo mensajes del sistema de cámara; nada del contenido de las apps.
+CAMERA_TAGS = ("CameraService CameraBase Camera Camera-JNI CameraManager CameraManagerGlobal "
+               "CameraDevice-JV-0 Camera2Client Camera2-Parameters Camera2-StreamingProcessor "
+               "Camera2-JpegProcessor Camera2-FrameProcessor Camera3-Device Camera3-OutputStream "
+               "VirtualCameraService VirtualCameraDevice VirtualCameraSession "
+               "VirtualCameraRenderThread VcamYuvShim VcamBroker").split()
+STORE = "com.aurora.store"
+VIDEO_TYPES = (".mp4", ".m4v", ".mov", ".webm", ".mkv", ".3gp")
 MAX_VIDEO = 4 * 1024 ** 3
 DEFAULTS = {"video": "", "start": 0, "loop": True, "fit": "fill", "rotation": 0,
-            "mirror": False, "facing": "back"}
+            "mirror": False}
 
 os.environ["PATH"] = "/opt/homebrew/bin:/usr/local/bin:" + os.environ.get("PATH", "")
 for _key in ("ADB_SERVER_SOCKET", "ANDROID_ADB_SERVER_ADDRESS", "ANDROID_ADB_SERVER_PORT"):
@@ -95,6 +109,8 @@ class Camera:
         self.error = ""
         self.port = 0
         self.scrcpy = None
+        self.watcher = None
+        self.online = None  # None: sin comprobar.
         self.last = {}
 
     def save(self):
@@ -114,6 +130,7 @@ class Camera:
                 self.ensure_installed()
                 self.step = "Conectando la cámara"
                 self.connect_camera()
+                self.watch_camera()
                 self.step = "Abriendo la ventana del teléfono"
                 note = ""
                 try:
@@ -122,6 +139,7 @@ class Camera:
                     note = str(e)
                 self.phase, self.step, self.error = "ready", "", note
                 log("listo")
+                threading.Thread(target=self.check_internet, daemon=True).start()
             except Exception as e:  # Cualquier fallo debe verse en el panel.
                 log(f"error en '{self.step}': {e!r}")
                 self.phase, self.error = "error", str(e) or repr(e)
@@ -133,14 +151,39 @@ class Camera:
         return run([sys.executable, "-B", str(script), "--device", NAME, "device", *args],
                    timeout=timeout, cwd=str(CF_DIR))
 
+    def offline(self):
+        """Verdadero solo si se ve el proceso del teléfono y arrancó sin la red de la Mac."""
+        port = SERIAL.rsplit(":", 1)[1]
+        mine = [line for line in run(["ps", "-axww", "-o", "command="], check=False).splitlines()
+                if "qemu-system" in line and f"(ADB {port})" in line]
+        return bool(mine) and not any("net=10.0.3.0/24" in line for line in mine)
+
+    def check_internet(self):
+        for _ in range(10):
+            if adb("shell", "dumpsys connectivity | grep NetworkAgentInfo | grep -q '&VALIDATED' && echo si", check=False) == "si":
+                self.online = True
+                break
+            time.sleep(2)
+        else:
+            self.online = False
+        log(f"internet: {'si' if self.online else 'no'}")
+
     def power_on(self):
+        if booted() and self.offline():
+            self.step = "Reiniciando el teléfono para darle internet"
+            self.cfctl("stop")
         if not booted():
             try:
                 # Sin la ventana de QEMU, que es la que esconde el ratón.
-                self.cfctl("start", "--app-windows")
+                self.cfctl("start", "--app-windows", "--network")
             except Failure as e:
                 log(f"inicio sin ventana no disponible: {e}")
-                self.cfctl("start")
+                try:
+                    self.cfctl("start", "--network")
+                except Failure as again:
+                    log(f"el teléfono no responde, se reinicia: {again}")
+                    self.cfctl("stop")
+                    self.cfctl("start", "--network")
         for _ in range(60):
             if booted():
                 return
@@ -148,11 +191,12 @@ class Camera:
         raise Failure("Android no terminó de arrancar")
 
     def ensure_installed(self):
-        ok = adb("shell", "[ -f /system/lib64/libvcamyuv.so ] && grep -q 'allow virtual_camera "
+        library = hashlib.sha256((KIT / "files/libvcamyuv.so").read_bytes()).hexdigest()
+        ok = adb("shell", f"sha256sum /system/lib64/libvcamyuv.so | grep -q {library} && grep -q 'allow virtual_camera "
                  "self (process (execmem' /system_ext/etc/selinux/system_ext_sepolicy.cil && echo si",
                  check=False)
         if ok != "si":
-            self.step = "Instalando la cámara virtual (solo la primera vez)"
+            self.step = "Instalando la cámara virtual (tarda un par de minutos)"
             run(["bash", str(KIT / "vcam.sh"), "install"], timeout=1800,
                 env=dict(os.environ, CF_SERIAL=SERIAL, CF_NAME=NAME, CF_DIR=str(CF_DIR)))
 
@@ -166,7 +210,7 @@ class Camera:
             f"su 0 setprop ctl.stop {CAMERA_HAL}; sleep 1", check=False)
         adb("push", str(files / "broker.jar"), f"{TMP}/broker.jar")
         adb("push", str(files / "run-broker.sh"), f"{TMP}/run-broker.sh")
-        out = adb("shell", f"sh {TMP}/run-broker.sh {self.settings['facing']}", timeout=150)
+        out = adb("shell", f"sh {TMP}/run-broker.sh", timeout=150)
         if not out.startswith("REGISTERED"):
             raise Failure("La cámara no se pudo registrar: " + (out.splitlines() or ["sin respuesta"])[-1])
         log(out)
@@ -220,11 +264,13 @@ class Camera:
                 self.scrcpy.wait(5)
             except subprocess.TimeoutExpired:
                 self.scrcpy.kill()
+        # Ventana que dejó abierta un panel anterior.
+        run(["pkill", "-f", f"scrcpy -s {SERIAL} .*--window-title={WINDOW}"], check=False)
         adb("shell", "input keyevent KEYCODE_WAKEUP; wm dismiss-keyguard", check=False)
         with LOG_FILE.open("ab") as out:
             self.scrcpy = subprocess.Popen(
                 [binary, "-s", SERIAL, "--no-audio", "--stay-awake", "--max-size=1024",
-                 "--max-fps=30", "--window-title=Teléfono Android"],
+                 "--max-fps=30", f"--window-title={WINDOW}"],
                 stdin=subprocess.DEVNULL, stdout=out, stderr=out, start_new_session=True)
         time.sleep(2)
         if self.scrcpy.poll() is not None:
@@ -236,6 +282,83 @@ class Camera:
             "pm grant com.android.camera2 android.permission.$p; done; "
             "am start -n com.android.camera2/com.android.camera.CameraActivity")
 
+    def wake(self):
+        """Doble clic con el panel ya abierto: deja todo encendido, sin tocar lo que funciona."""
+        if self.phase == "starting":
+            return
+        with self.lock:
+            healthy = False
+            if self.phase == "ready":
+                try:
+                    self.order("STATUS")
+                    healthy = booted()
+                except Failure as e:
+                    log(f"hay que volver a encender: {e}")
+            if healthy:
+                if not self.scrcpy or self.scrcpy.poll() is not None:
+                    self.open_phone()
+                return
+            self.phase = "starting"
+        threading.Thread(target=self.launch, daemon=True).start()
+
+    # ---- Apps ----
+
+    def install(self, path):
+        log(f"instalando {path.name}")
+        out = adb("install", "-r", str(path), check=False, timeout=600)
+        if "Success" not in out:
+            log(out)
+            reasons = {
+                "NO_MATCHING_ABIS": "La app no es compatible con ARM de 64 bits",
+                "UPDATE_INCOMPATIBLE": "Ya hay una versión con otra firma; desinstálala primero",
+                "VERSION_DOWNGRADE": "Ya tienes instalada una versión más nueva",
+                "MISSING_SPLIT": "Este APK está incompleto; descarga el APK universal",
+                "INSUFFICIENT_STORAGE": "El teléfono no tiene espacio",
+            }
+            detail = next((t for k, t in reasons.items() if k in out), (out.splitlines() or ["sin respuesta"])[-1])
+            raise Failure(f"No se pudo instalar: {detail}")
+        log("instalada")
+
+    def install_store(self):
+        """Baja Aurora Store de F-Droid a la Mac y la instala."""
+        def fetch(url, *extra, timeout):
+            try:
+                return run(["curl", "-fsSL", "--proto", "=https", "--proto-redir", "=https",
+                            "--max-filesize", "104857600", *extra, url], timeout=timeout)
+            except Failure as e:
+                raise Failure(f"No se pudo descargar Aurora Store de f-droid.org ({e})")
+        try:
+            code = int(json.loads(fetch(f"https://f-droid.org/api/v1/packages/{STORE}",
+                                        timeout=40))["suggestedVersionCode"])
+        except (ValueError, KeyError, TypeError):
+            raise Failure("F-Droid no respondió como se esperaba. Inténtalo más tarde.")
+        path = APPS / f"{STORE}_{code}.apk"
+        if not path.is_file():
+            temp = path.with_suffix(".part")
+            fetch(f"https://f-droid.org/repo/{path.name}", "-o", str(temp), timeout=300)
+            if temp.read_bytes()[:2] != b"PK":
+                temp.unlink()
+                raise Failure("La descarga de Aurora Store no es válida")
+            temp.replace(path)
+        self.install(path)
+        adb("shell", "input keyevent KEYCODE_WAKEUP; wm dismiss-keyguard; "
+            f"monkey -p {STORE} -c android.intent.category.LAUNCHER 1", check=False)
+
+    def watch_camera(self):
+        """Va guardando los mensajes de la cámara desde este encendido en camara.log."""
+        if self.watcher and self.watcher.poll() is None:
+            self.watcher.terminate()
+        with (DATA / "camara.log").open("wb") as out:
+            self.watcher = subprocess.Popen(
+                [*ADB, "-s", SERIAL, "logcat", "-v", "time", "-T", "200", "-s", *CAMERA_TAGS],
+                stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.DEVNULL)
+
+    def diagnose(self):
+        text = adb("logcat", "-d", "-t", "1500", "-s", *CAMERA_TAGS, check=False, timeout=60)
+        info = adb("shell", "dumpsys media.camera | grep -E 'Number of|maps to|Facing|CONNECT|"
+                   "DISCONNECT|REJECT|ERROR|Client Package'", check=False, timeout=60)
+        (DATA / "diagnostico.txt").write_text(info + "\n\n" + text, encoding="utf-8")
+
     def power_off(self):
         self.step = "Apagando el teléfono"
         if self.scrcpy and self.scrcpy.poll() is None:
@@ -246,6 +369,8 @@ class Camera:
     # ---- Órdenes de la página ----
 
     def act(self, action, value):
+        if action == "wake":
+            return self.wake()
         if action == "retry":
             if self.phase == "starting":
                 return
@@ -274,21 +399,27 @@ class Camera:
             elif action == "fit" and value in ("fill", "fit", "stretch"):
                 s["fit"] = value
                 self.order(f"FIT {value}")
-            elif action == "facing" and value in ("front", "back"):
-                s["facing"] = value
-                self.connect_camera()
             elif action == "load":
                 name = clean(value)
                 if not (VIDEOS / name).is_file():
                     raise Failure("Ese video ya no está")
                 self.load(name)
+            elif action == "install":
+                name = clean(value, (".apk",))
+                if not (APPS / name).is_file():
+                    raise Failure("Ese APK ya no está")
+                self.install(APPS / name)
+            elif action == "store":
+                self.install_store()
+            elif action == "diagnose":
+                self.diagnose()
             elif action == "phone":
                 self.open_phone()
             elif action == "app":
                 self.open_app()
             elif action == "off":
                 self.power_off()
-                threading.Timer(2, lambda: os._exit(0)).start()
+                threading.Timer(2, leave).start()
             else:
                 raise Failure("Orden desconocida")
             self.save()
@@ -310,15 +441,17 @@ class Camera:
     def view(self, player, error):
         videos = sorted((p for p in VIDEOS.iterdir() if p.is_file() and p.suffix != ".part"),
                         key=lambda p: -p.stat().st_mtime)
-        return {"phase": self.phase, "step": self.step, "error": error, "player": player,
+        return {"version": VERSION, "phase": self.phase, "step": self.step, "error": error, "online": self.online, "player": player,
                 "settings": self.settings, "videos": [p.name for p in videos]}
 
 
-def clean(name):
+def clean(name, types=VIDEO_TYPES):
     """Nombre de archivo simple y seguro; conserva letras acentuadas."""
     base = Path(str(name).replace("\\", "/")).name
     base = re.sub(r"[^\w .()-]", "_", base).strip(" .")[-120:]
-    if not base or Path(base).suffix.lower() not in (".mp4", ".m4v", ".mov", ".webm", ".mkv", ".3gp"):
+    if not base or Path(base).suffix.lower() not in types:
+        if ".apk" in types:
+            raise Failure("Usa un archivo .apk")
         raise Failure("Usa un video MP4, MOV, M4V, WebM, MKV o 3GP")
     return base
 
@@ -418,22 +551,25 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(400, {"error": str(e)})
 
     def upload(self, length):
-        name = clean(unquote(self.headers.get("X-Name", "")))
+        name = unquote(self.headers.get("X-Name", ""))
+        app = name.lower().endswith((".apk", ".apkm", ".xapk", ".apks"))
+        name = clean(name, (".apk",)) if app else clean(name)
+        folder = APPS if app else VIDEOS
         if not 0 < length <= MAX_VIDEO:
-            raise Failure("El video está vacío o supera 4 GB")
+            raise Failure("El archivo está vacío o supera 4 GB")
         if shutil.disk_usage(VIDEOS).free < length + 2 * 1024 ** 3:
             raise Failure("No hay espacio suficiente en la Mac")
-        temp = VIDEOS / f"{secrets.token_hex(6)}.part"
+        temp = folder / f"{secrets.token_hex(6)}.part"
         try:
             with temp.open("wb") as f:
                 left = length
                 while left:
                     chunk = self.rfile.read(min(1 << 20, left))
                     if not chunk:
-                        raise Failure("La copia del video se interrumpió")
+                        raise Failure("La copia del archivo se interrumpió")
                     f.write(chunk)
                     left -= len(chunk)
-            temp.replace(VIDEOS / name)
+            temp.replace(folder / name)
         finally:
             temp.unlink(missing_ok=True)
         return name
@@ -447,40 +583,75 @@ def show(token):
         webbrowser.open(url)
 
 
-def running():
-    """Clave del panel que ya está abierto, si responde."""
+def ask(token, path, body=None):
+    """Pregunta al panel que ya está abierto."""
+    c = http.client.HTTPConnection("127.0.0.1", PORT, timeout=120 if body else 5)
     try:
-        token = json.loads(RUN_FILE.read_text())["token"]
-        with socket.create_connection(("127.0.0.1", PORT), timeout=2) as c:
-            c.sendall(f"GET /api/status HTTP/1.1\r\nHost: 127.0.0.1:{PORT}\r\nX-Token: {token}\r\n"
-                      "Connection: close\r\n\r\n".encode())
-            answer = b""
-            while chunk := c.recv(65536):
-                answer += chunk
-            return token if b" 200 " in answer[:64] else None
+        c.request("POST" if body else "GET", path, body and json.dumps(body), {"X-Token": token})
+        r = c.getresponse()
+        data = json.loads(r.read())
+        return data if r.status == 200 else None
+    except (OSError, ValueError, http.client.HTTPException):
+        return None
+    finally:
+        c.close()
+
+
+def running():
+    """Clave del panel que ya está abierto, si responde y es de esta versión."""
+    try:
+        saved = json.loads(RUN_FILE.read_text())
+        token, pid = saved["token"], int(saved["pid"])
     except (OSError, ValueError, KeyError):
         return None
+    status = ask(token, "/api/status")
+    if not status:
+        return None
+    if status.get("version") != VERSION:
+        os.kill(pid, signal.SIGTERM)
+        time.sleep(1)
+        return None
+    return token
+
+
+class Server(ThreadingHTTPServer):
+    daemon_threads = True
+
+    def handle_error(self, request, client_address):
+        if not isinstance(sys.exc_info()[1], ConnectionError):  # El navegador cerró la página.
+            super().handle_error(request, client_address)
+
+
+def leave(*_):
+    watcher = Handler.camera.watcher
+    if watcher and watcher.poll() is None:
+        watcher.terminate()
+    os._exit(0)
 
 
 def serve():
     token = secrets.token_urlsafe(24)
     Handler.camera, Handler.token = Camera(), token
-    server = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
-    server.daemon_threads = True
+    signal.signal(signal.SIGTERM, leave)
+    server = Server(("127.0.0.1", PORT), Handler)
     RUN_FILE.touch(mode=0o600)
     RUN_FILE.write_text(json.dumps({"token": token, "pid": os.getpid()}))
-    for leftover in VIDEOS.glob("*.part"):
-        leftover.unlink()
+    for folder in (VIDEOS, APPS):
+        for leftover in folder.glob("*.part"):
+            leftover.unlink()
     threading.Thread(target=Handler.camera.launch, daemon=True).start()
     server.serve_forever()
 
 
 def main():
     VIDEOS.mkdir(parents=True, exist_ok=True)
+    APPS.mkdir(exist_ok=True)
     if "--serve" in sys.argv:
         return serve()
     token = running()
-    if not token:
+    if token:
+        ask(token, "/api/action", {"action": "wake"})
+    else:
         RUN_FILE.unlink(missing_ok=True)
         with LOG_FILE.open("ab") as out:  # Sobrevive al cierre de la Terminal.
             subprocess.Popen([sys.executable, "-B", str(Path(__file__).resolve()), "--serve"],

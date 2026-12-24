@@ -44,6 +44,7 @@ section + section { margin-top: 28px; padding-top: 24px; border-top: 1px solid v
 .fields select { color: var(--ink); font-size: 16px; width: 100%; }
 .check { display: inline-flex; gap: 9px; align-items: center; min-height: 44px; cursor: pointer; }
 .check input { width: 20px; height: 20px; accent-color: var(--sea); margin: 0; }
+.tip { margin: 12px 0 0; color: var(--soft); font-size: 14px; max-width: 60ch; }
 #notice { grid-column: 1 / -1; background: var(--sheet); border-left: 5px solid var(--sea); padding: 14px 18px; display: flex; flex-wrap: wrap; gap: 10px 20px; align-items: center; justify-content: space-between; }
 #notice.bad { border-color: var(--tally); }
 #notice p { margin: 0; max-width: 65ch; overflow-wrap: anywhere; }
@@ -81,19 +82,22 @@ section + section { margin-top: 28px; padding-top: 24px; border-top: 1px solid v
       <div class="fields">
         <label>Ajuste<select id="fit"><option value="fill">Llenar la pantalla</option><option value="fit">Video completo</option><option value="stretch">Estirar</option></select></label>
         <label>Giro<select id="rotation"><option value="0">Sin girar</option><option value="90">90° a la derecha</option><option value="180">180°</option><option value="270">90° a la izquierda</option></select></label>
-        <label>Cámara<select id="facing"><option value="back">Trasera</option><option value="front">Frontal</option></select></label>
         <label class="check"><input type="checkbox" id="mirror">Reflejar como espejo</label>
       </div>
     </section>
+    <section><h2>Apps</h2>
+      <div class="row"><button id="apk">Instalar un APK</button><button id="store">Instalar Aurora Store</button><input type="file" id="apkfile" accept=".apk" hidden></div>
+      <p class="tip" id="net"></p>
+    </section>
     <section><h2>Teléfono</h2>
-      <div class="row"><button id="app">Abrir la app Cámara</button><button id="phone">Mostrar el teléfono</button><button id="reconnect">Reconectar</button><button id="off">Apagar todo</button></div>
+      <div class="row"><button id="app">Abrir la app Cámara</button><button id="phone">Mostrar el teléfono</button><button id="reconnect">Reconectar</button><button id="diagnose">Guardar diagnóstico</button><button id="off">Apagar todo</button></div>
     </section>
   </div>
 </main>
 <script>
 const $ = id => document.getElementById(id);
 const token = location.hash.slice(1), video = $('preview');
-let data = null, busy = '', dragging = false, failure = '', shown = '', lost = 0;
+let data = null, busy = '', dragging = false, failure = '', info = '', shown = '', lost = 0;
 
 const clock = ms => { const s = Math.floor(ms / 1000), m = Math.floor(s / 60); return m + ':' + String(s % 60).padStart(2, '0'); };
 
@@ -103,24 +107,26 @@ async function call(path, options = {}) {
   if (!r.ok) throw new Error(body.error || 'El panel no respondió bien');
   return body;
 }
-async function act(action, value, label = '') {
-  failure = ''; busy = label; paint();
-  try { data = await call('/api/action', { method: 'POST', body: JSON.stringify({ action, value }) }); }
+async function act(action, value, label = '', done = '') {
+  failure = ''; info = ''; busy = label; paint();
+  try { data = await call('/api/action', { method: 'POST', body: JSON.stringify({ action, value }) }); info = done; }
   catch (e) { failure = e.message; }
   busy = ''; paint();
 }
 function upload(file) {
-  failure = ''; busy = 'Copiando el video'; paint();
+  const app = /\.(apk|apkm|xapk|apks)$/i.test(file.name), label = app ? 'Copiando la app' : 'Copiando el video';
+  failure = ''; info = ''; busy = label; paint();
   const x = new XMLHttpRequest();
   x.open('POST', '/api/upload');
   x.setRequestHeader('X-Token', token);
   x.setRequestHeader('X-Name', encodeURIComponent(file.name));
-  x.upload.onprogress = e => { if (e.lengthComputable) { busy = 'Copiando el video, ' + Math.round(100 * e.loaded / e.total) + ' %'; paint(); } };
-  x.onerror = () => { busy = ''; failure = 'No se pudo copiar el video.'; paint(); };
+  x.upload.onprogress = e => { if (e.lengthComputable) { busy = label + ', ' + Math.round(100 * e.loaded / e.total) + ' %'; paint(); } };
+  x.onerror = () => { busy = ''; failure = 'No se pudo copiar el archivo.'; paint(); };
   x.onload = () => {
     let body = {}; try { body = JSON.parse(x.responseText); } catch (e) {}
-    if (x.status === 200) { shown = ''; act('load', body.name, 'Pasando el video al teléfono'); }
-    else { busy = ''; failure = body.error || 'No se pudo copiar el video.'; paint(); }
+    if (x.status === 200 && app) act('install', body.name, 'Instalando la app', 'App instalada. Búscala en el teléfono.');
+    else if (x.status === 200) { shown = ''; act('load', body.name, 'Pasando el video al teléfono'); }
+    else { busy = ''; failure = body.error || 'No se pudo copiar el archivo.'; paint(); }
   };
   x.send(file);
 }
@@ -150,12 +156,13 @@ function paint() {
   $('state').textContent = busy || (lost > 2 ? 'Sin conexión con el panel' : phase === 'starting' ? (data ? data.step : 'Conectando con el panel')
     : phase === 'error' ? 'No se pudo iniciar' : phase === 'off' ? 'Apagado' : live ? (p.playing ? 'Una app está usando la cámara' : 'En uso, video en pausa') : 'Lista. Abre una app de cámara para que empiece');
   $('state').className = live && !busy ? 'live' : '';
-  const message = failure || (lost > 2 ? 'El panel se cerró. Vuelve a abrir Camara Virtual desde el Escritorio.' : data && data.error) || p.error || (phase === 'off' ? 'El teléfono está apagado. Ya puedes cerrar esta pestaña.' : '');
-  $('notice').hidden = !message; $('notice').className = phase === 'off' ? '' : 'bad';
+  const message = failure || (lost > 2 ? 'El panel se cerró. Vuelve a abrir Camara Virtual desde el Escritorio.' : data && data.error) || p.error || (phase === 'off' ? 'El teléfono está apagado. Ya puedes cerrar esta pestaña.' : info);
+  $('notice').hidden = !message; $('notice').className = phase === 'off' || message === info ? '' : 'bad';
   $('notice').firstElementChild.textContent = message; $('retry').hidden = phase !== 'error';
-  for (const id of ['pick', 'recent', 'facing', 'app', 'phone', 'reconnect', 'off', 'loop', 'fit', 'rotation', 'mirror']) $(id).disabled = !ready;
+  for (const id of ['pick', 'recent', 'diagnose', 'app', 'apk', 'store', 'phone', 'reconnect', 'off', 'loop', 'fit', 'rotation', 'mirror']) $(id).disabled = !ready;
   for (const id of ['toggle', 'stop', 'seek', 'mark', 'unmark']) $(id).disabled = !has;
   if (!data) return;
+  $('net').textContent = data.online === true ? 'El teléfono usa el internet de esta Mac.' : data.online === false ? 'El teléfono no tiene internet. Prueba Apagar todo y vuelve a abrir Camara Virtual.' : '';
   const name = s.video && data.videos.includes(s.video) ? s.video : '';
   $('name').textContent = name || 'Ningún video';
   const list = ['', ...data.videos].join('\n');
@@ -169,7 +176,7 @@ function paint() {
     if (name) video.src = '/video/' + encodeURIComponent(name) + '?t=' + encodeURIComponent(token); else video.removeAttribute('src');
   }
   $('loop').checked = s.loop; $('mirror').checked = s.mirror;
-  for (const id of ['fit', 'rotation', 'facing']) if (document.activeElement !== $(id)) $(id).value = s[id];
+  for (const id of ['fit', 'rotation']) if (document.activeElement !== $(id)) $(id).value = s[id];
   if (!p.video) return;
   $('toggle').textContent = p.playing ? 'Pausar' : 'Reproducir';
   $('seek').max = Math.max(p.duration, 1);
@@ -192,6 +199,9 @@ async function poll() {
 
 $('pick').onclick = () => $('file').click();
 $('file').onchange = e => { if (e.target.files[0]) upload(e.target.files[0]); e.target.value = ''; };
+$('apk').onclick = () => $('apkfile').click();
+$('apkfile').onchange = e => { if (e.target.files[0]) upload(e.target.files[0]); e.target.value = ''; };
+$('store').onclick = () => act('store', null, 'Descargando e instalando Aurora Store', 'Aurora Store instalada. Ábrela en el teléfono y entra en modo anónimo.');
 $('recent').onchange = e => { if (e.target.value) act('load', e.target.value, 'Pasando el video al teléfono'); };
 $('toggle').onclick = () => act(data.player.playing ? 'pause' : 'play');
 $('stop').onclick = () => act('stop');
@@ -203,7 +213,7 @@ $('loop').onchange = e => act('loop', e.target.checked);
 $('mirror').onchange = e => act('mirror', e.target.checked);
 $('fit').onchange = e => act('fit', e.target.value);
 $('rotation').onchange = e => act('rotation', +e.target.value);
-$('facing').onchange = e => act('facing', e.target.value, 'Cambiando de cámara');
+$('diagnose').onclick = () => act('diagnose', null, 'Guardando el diagnóstico', 'Diagnóstico guardado en camara-datos/diagnostico.txt');
 $('app').onclick = () => act('app', null, 'Abriendo la app Cámara');
 $('phone').onclick = () => act('phone', null, 'Abriendo la ventana del teléfono');
 $('retry').onclick = $('reconnect').onclick = () => act('retry');

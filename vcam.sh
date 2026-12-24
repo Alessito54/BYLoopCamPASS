@@ -51,7 +51,10 @@ restart() {
   if [ -n "${RESTART_CMD:-}" ]; then
     eval "$RESTART_CMD"
   else
-    (cd "$CF_DIR" && python3 -B cfctl.py --device "$NAME" device stop && python3 -B cfctl.py --device "$NAME" device start) >/dev/null
+    # Mismas opciones que el panel: sin ventana de QEMU y con el internet de la Mac.
+    (cd "$CF_DIR" && python3 -B cfctl.py --device "$NAME" device stop &&
+      { python3 -B cfctl.py --device "$NAME" device start --app-windows --network ||
+        python3 -B cfctl.py --device "$NAME" device start --network; }) >/dev/null
   fi
 }
 
@@ -134,7 +137,7 @@ test_camera() {
   info="$(a shell cat $TMP/broker.log | tr -d '\r')"
   set -- $info
   [ "${1:-}" = REGISTERED ] || die "primero abre Camara Virtual.command"
-  id=$2; w=$3; h=$4
+  id=$2; w=$4; h=$5
   a shell "am force-stop com.virtualcamera.probe; logcat -c; input keyevent KEYCODE_WAKEUP; wm dismiss-keyguard"
   a shell "am start -n com.virtualcamera.probe/.ProbeActivity --es id $id --ei w $w --ei h $h --ei frames ${FRAMES:-600}" >/dev/null
   while :; do
